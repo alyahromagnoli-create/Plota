@@ -129,6 +129,13 @@ def _is_number(value):
         return False
 
 
+def _header_guess(first,second):
+    numeric=[i for i,v in enumerate(first) if str(v).strip() and _is_number(v)]
+    nonempty=[i for i,v in enumerate(first) if str(v).strip()]
+    if len(numeric)==len(nonempty):return None
+    if numeric and len(second)==len(first) and all(_is_number(second[i]) for i in numeric) and any(not _is_number(second[i]) for i in nonempty if i not in numeric):return None
+    return 0
+
 def _numeric_frame(raw):
     raw=raw.copy();raw.columns=[str(c).strip() for c in raw.columns]
     if raw.columns.duplicated().any():raise ValueError('列名重复，请修改源表。')
@@ -215,7 +222,7 @@ def _structured(path,ext):
     return [_dataset(path,frame,kind='table',warnings=warnings)]
 
 
-def load_file(path, *, sheet=None, header='auto', delimiter='auto', encoding='auto', skiprows=0):
+def load_file(path, *, sheet=None, header='auto', delimiter='auto', encoding='auto', skiprows=0, preview=False):
     path = Path(path)
     if not path.is_file():
         raise ValueError('数据文件不存在：' + str(path))
@@ -241,7 +248,7 @@ def load_file(path, *, sheet=None, header='auto', delimiter='auto', encoding='au
                     continue
                 selected = hdr
                 if hdr == 'auto':
-                    selected = None if all(_is_number(v) for v in raw.iloc[0].dropna() if str(v).strip()) else 0
+                    selected = _header_guess(raw.iloc[0].tolist(),raw.iloc[1].tolist() if len(raw)>1 else [])
                 if selected is not None:
                     if selected >= len(raw):
                         raise ValueError('表头行超出数据范围。')
@@ -250,7 +257,7 @@ def load_file(path, *, sheet=None, header='auto', delimiter='auto', encoding='au
                     raw.columns = columns
                 else:
                     raw.columns = [f'Column_{i+1}' for i in range(raw.shape[1])]
-                f, warnings = _numeric_frame(raw)
+                f, warnings = (raw.reset_index(drop=True),[]) if preview else _numeric_frame(raw)
                 result.append(_dataset(path,f,f'{path.name} · {name}',kind='table',warnings=warnings,sheet=name))
         if not result:
             raise ValueError('工作簿没有非空工作表。')
@@ -271,13 +278,17 @@ def load_file(path, *, sheet=None, header='auto', delimiter='auto', encoding='au
     tokens = re.split(r'\s+',lines[0].strip()) if sep == r'\s+' else next(csv.reader([lines[0]],delimiter=sep))
     if hdr == 'auto':
         hdr = None if all(_is_number(t) for t in tokens if str(t).strip()) else 0
+    auto_header = header == 'auto'
     # pandas may infer an implicit index when rows exceed header width.
     # Check widths first so no numeric field can be silently shifted or discarded.
     records = ([re.split(r'\s+',s.strip()) for s in lines] if sep == r'\s+'
                else list(csv.reader(lines,delimiter=sep)))
+    if auto_header and preview:hdr=_header_guess(tokens,records[1] if len(records)>1 else [])
     start = 0 if hdr is None else hdr
     if start >= len(records):
         raise ValueError('表头行超出数据范围。')
+    if preview and hdr is not None and len(set(records[start]))!=len(records[start]):
+        raise ValueError('发现重复列名，请修改表头或选择无表头。')
     width=len(records[start])
     for n,record in enumerate(records[start:],start+1):
         if len(record)!=width:
@@ -288,5 +299,6 @@ def load_file(path, *, sheet=None, header='auto', delimiter='auto', encoding='au
         raise ValueError('表格解析失败，请检查分隔符与表头：'+str(exc)) from exc
     if hdr is None:
         raw.columns = [f'Column_{i+1}' for i in range(raw.shape[1])]
-    f, warnings = _numeric_frame(raw)
+    f, warnings = (raw.reset_index(drop=True),[]) if preview else _numeric_frame(raw)
     return [_dataset(path,f,kind='table',warnings=warnings,encoding=enc)]
+

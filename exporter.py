@@ -72,6 +72,8 @@ def export_bundle(project,datasets,destination):
         _write_snapshot(project,datasets,stage/'project.json')
         (stage/'SciencePlots_LICENSE.txt').write_text(engine.SCIENCEPLOTS_LICENSE,encoding='utf-8')
         palette_source=project.get('palette_sources') or project.get('palette_source')
+        local_sources={str(i+1):p['appearance']['palette_sources'] for i,p in enumerate(project['panels']) if p.get('appearance',{}).get('palette_sources')}
+        if local_sources:palette_source={'project':palette_source,'panels':local_sources}
         if palette_source:
             (stage/'配色来源.txt').write_text(json.dumps(palette_source,ensure_ascii=False,indent=2)+'\n取样色为近似值；配色参考不代表复现原论文的数据或分析。\n',encoding='utf-8')
             licenses=Path(__file__).with_name('assets')/'gallery'

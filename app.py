@@ -36,10 +36,12 @@ from engine import new_project, new_panel, new_layer, render_project, dimensions
 from engine import STYLE_NAMES, layer_style
 from engine import PLOT_NAMES
 from palette_ui import PalettePicker
+from chart_library import ChartLibrary
 from exporter import export_bundle, save_project, load_project
 
 COLORS = ['#2563eb', '#e67e22', '#0d9488', '#9333ea', '#dc2626', '#475569']
 KINDS = PLOT_NAMES
+SAMPLE_KINDS = {'hist','kde','ecdf','box','violin','raincloud','ridgeline'}
 FITS = {'无拟合': 'none', '线性拟合': 'linear', '二次拟合': 'quadratic'}
 
 
@@ -88,23 +90,59 @@ class App(TkinterDnD.Tk):
     def _build(self):
         style = ttk.Style(self)
         style.theme_use('clam')
-        style.configure('.', font=('Microsoft YaHei UI', 9), background='#ffffff', foreground='#252525')
-        style.configure('TButton', padding=(7, 4), background='#f7f7f7', bordercolor='#d7d7d7', relief='flat')
-        style.map('TButton', background=[('active', '#eeeeee'), ('pressed', '#e6e6e6')])
-        style.configure('Accent.TButton', padding=(7, 4), background='#f7f7f7', foreground='#252525', bordercolor='#d7d7d7')
-        style.map('Accent.TButton', background=[('active', '#eeeeee')])
+        ink, accent, edge = '#161616', '#191919', '#E4E4E4'
+        style.configure('.', font=('Microsoft YaHei UI', 9), background='white', foreground=ink)
+        style.configure('TButton', padding=(8, 4), background='white', foreground=ink,
+                        relief='flat', bordercolor=edge, lightcolor='white', darkcolor='white')
+        style.map('TButton', background=[('disabled', 'white'), ('pressed', '#303030'), ('active', '#F3F3F3')],
+                  foreground=[('disabled', '#888888'), ('pressed', 'white')],
+                  bordercolor=[('pressed', '#303030'), ('focus', '#171717'), ('active', '#BBBBBB')])
+        style.configure('Picked.TButton', background='#EAEAEA', bordercolor='#171717')
+        style.configure('Settling.TButton', background='#F5F5F5', bordercolor='#888888')
+        style.configure('Quiet.TButton', bordercolor='white', anchor='w')
+        style.configure('Accent.TButton', background=accent, foreground='white',
+                        lightcolor=accent, darkcolor=accent, bordercolor=accent, padding=(10, 6))
+        style.map('Accent.TButton', background=[('pressed', '#090909'), ('active', '#303030')],
+                  foreground=[('active', 'white')])
+        style.configure('Selected.TButton', background=accent, foreground='white', anchor='w',
+                        bordercolor=accent, lightcolor=accent, darkcolor=accent)
+        style.map('Selected.TButton', background=[('pressed', '#090909'), ('active', '#303030')],
+                  foreground=[('!disabled', 'white')])
+        style.configure('Chart.TButton', padding=(8, 7), background='white', bordercolor=edge)
+        style.configure('ChartSelected.TButton', padding=(8, 7), background='white', bordercolor=accent,
+                        lightcolor=accent, darkcolor=accent)
+        self.tab_surfaces = []
+        for fill in ('white', '#191919', '#F3F3F3'):
+            surface = tk.PhotoImage(width=8, height=8, master=self)
+            surface.put(fill, to=(0, 0, 8, 8))
+            self.tab_surfaces.append(surface)
+        base, selected, hover = self.tab_surfaces
+        style.element_create('Plota.tab', 'image', base, ('selected', selected), ('active', hover),
+                             border=2, sticky='nswe')
+        style.layout('TNotebook.Tab', [('Plota.tab', {'sticky':'nswe', 'children': [
+            ('Notebook.padding', {'sticky':'nswe', 'children': [('Notebook.focus',
+                {'sticky':'nswe', 'children':[('Notebook.label', {'sticky':'nswe'})]})]})]})])
         style.configure('TNotebook', borderwidth=0, tabmargins=0)
-        style.configure('TNotebook.Tab', padding=(16, 7), background='#f7f7f7', borderwidth=0)
-        style.map('TNotebook.Tab', background=[('selected', '#ffffff')], foreground=[('selected', '#111111')])
-        style.configure('TEntry', fieldbackground='#ffffff', bordercolor='#d4d4d4', padding=3)
-        style.configure('TCombobox', fieldbackground='#ffffff', background='#f5f5f5', bordercolor='#d4d4d4', padding=3, arrowsize=12)
-        style.map('TCombobox', fieldbackground=[('readonly', '#ffffff')], selectbackground=[('readonly', '#ffffff')], selectforeground=[('readonly', '#252525')])
+        style.configure('TNotebook.Tab', padding=(16, 7), background='white', borderwidth=0)
+        style.map('TNotebook.Tab', background=[('selected', accent), ('active', '#F3F3F3')],
+                  foreground=[('selected', 'white')], bordercolor=[('focus', '#777777')])
+        style.configure('TEntry', fieldbackground='white', bordercolor=edge, padding=4)
+        style.configure('TCombobox', fieldbackground='white', background='white', bordercolor=edge, padding=4, arrowsize=12)
+        style.map('TCombobox', fieldbackground=[('readonly', 'white')], selectbackground=[('readonly', 'white')],
+                  selectforeground=[('readonly', ink)])
+        style.configure('TSeparator', background=edge)
+        style.map('Treeview', background=[('selected', '#242424')], foreground=[('selected', 'white')])
+        self.option_add('*Listbox.selectBackground', '#242424')
+        self.option_add('*Listbox.selectForeground', 'white')
+        self.option_add('*Text.selectBackground', '#EAEAEA')
+        self.option_add('*Text.selectForeground', '#161616')
+        style.configure('Vertical.TScrollbar', background='#EBEBEB', troughcolor='white', arrowsize=9)
         self.editor = ttk.Frame(self)
         tools = ttk.Frame(self.editor, padding=(15, 5))
         tools.pack(fill='x')
-        ttk.Label(tools, text='Plota', font=('Segoe UI', 15)).pack(side='left', padx=(0, 24))
+        ttk.Label(tools, text='Plota', font=('Segoe UI Semibold', 15), foreground='#191919').pack(side='left', padx=(0, 24))
         for label, command in [('导入', self.import_dialog), ('打开', self.open_dialog), ('保存', self.save_dialog), ('导出', self.export_dialog)]:
-            ttk.Button(tools, text=label, width=5, command=self.safe(command)).pack(side='left', padx=(0, 5))
+            ttk.Button(tools, text=label, width=5, style='Accent.TButton' if label == '导出' else 'TButton', command=self.safe(command)).pack(side='left', padx=(0, 5))
         ttk.Button(tools, text='首页', width=5, command=self.show_home).pack(side='right', padx=(7, 0))
         ttk.Button(tools, text='演示', width=5, command=self.safe(self.load_demo)).pack(side='right')
         ttk.Separator(self.editor).pack(fill='x')
@@ -144,11 +182,16 @@ class App(TkinterDnD.Tk):
         self.show_home()
 
     def build_home(self):
-        self.home = tk.Canvas(self, bg='#f0efed', highlightthickness=0, takefocus=True)
+        self.home = tk.Canvas(self, bg='#ffffff', highlightthickness=0, takefocus=True)
+        c = self.home
+        for tag, callback in [('import', self.import_dialog), ('example', self.load_demo), ('profiles', self.open_profile_demo), ('open', self.open_dialog), ('resume', self._show_editor)]:
+            c.tag_bind(tag, '<Button-1>', self.safe(lambda event, command=callback: command()))
+            c.tag_bind(tag, '<Enter>', lambda event: c.configure(cursor='hand2'))
+            c.tag_bind(tag, '<Leave>', lambda event: c.configure(cursor=''))
         self.home.bind('<Configure>', self._draw_home)
         self.home.bind('<Return>', self.safe(lambda event: self.import_dialog()))
         self.home.bind('<Button-1>', lambda event: self.home.focus_set())
-        self.home_select = tk.Button(self.home, text='选择文件', command=self.safe(self.import_dialog), bg='#ffffff', fg='#454545', activebackground='#ffffff', activeforeground='#111111', relief='flat', borderwidth=0, cursor='hand2', font=('Microsoft YaHei UI', 10, 'underline'))
+        self.home_select = tk.Button(self.home, text='选择文件', command=self.safe(self.import_dialog), bg='#191919', fg='white', activebackground='#090909', activeforeground='white', padx=20, pady=4, highlightthickness=0, relief='flat', borderwidth=0, cursor='hand2', font=('Microsoft YaHei UI', 10, 'bold'))
         for widget in (self.home,self.home_select):
             widget.drop_target_register(DND_FILES)
             widget.dnd_bind('<<DropEnter>>',self.drop_position)
@@ -176,7 +219,7 @@ class App(TkinterDnD.Tk):
             paths=list(self.tk.splitlist(event.data))
             if not paths or any(not Path(p).is_file() for p in paths):
                 raise ValueError('请拖入数据文件，不能拖入文件夹。')
-            self.import_paths(paths)
+            getattr(self, 'preview_import', self.import_paths)(paths)
             return COPY
         except Exception as exc:
             self.report_error(exc)
@@ -198,7 +241,7 @@ class App(TkinterDnD.Tk):
         c.delete('all')
         w, h = c.winfo_width(), c.winfo_height()
         middle = w / 2
-        ink, muted = '#252522', '#777772'
+        ink, muted = '#161616', '#5C5C5C'
         brand_y = max(110, h * .23)
         mark_x = middle - 96
         if self._brand_icon is not None:
@@ -214,26 +257,24 @@ class App(TkinterDnD.Tk):
         self._drop_bounds=(x0,y0,x1,y1)
         radius = 17
         points = [x0 + radius, y0, x1 - radius, y0, x1, y0, x1, y0 + radius, x1, y1 - radius, x1, y1, x1 - radius, y1, x0 + radius, y1, x0, y1, x0, y1 - radius, x0, y0 + radius, x0, y0]
-        c.create_polygon(points, smooth=True, splinesteps=24, fill='#f9f9f7' if self._drop_active else '#ffffff', outline='#575750' if self._drop_active else '#d8d7d3', width=1, tags='import')
+        c.create_polygon(points, smooth=True, splinesteps=24, fill='#F8F8F8' if self._drop_active else '#FFFFFF', outline='#191919' if self._drop_active else '#DBDBDB', width=1, tags='import')
         fy = y0 + 33
-        c.create_line(middle - 17, fy, middle + 7, fy, middle + 18, fy + 11, middle + 18, fy + 44, middle - 17, fy + 44, middle - 17, fy, fill='#9a9991', width=1.4, tags='import')
-        c.create_line(middle + 7, fy, middle + 7, fy + 11, middle + 18, fy + 11, fill='#9a9991', width=1.4, tags='import')
+        c.create_line(middle - 17, fy, middle + 7, fy, middle + 18, fy + 11, middle + 18, fy + 44, middle - 17, fy + 44, middle - 17, fy, fill='#222222', width=1.4, tags='import')
+        c.create_line(middle + 7, fy, middle + 7, fy + 11, middle + 18, fy + 11, fill='#222222', width=1.4, tags='import')
         for offset, length in [(22, 22), (29, 22), (36, 13)]:
-            c.create_line(middle - 10, fy + offset, middle - 10 + length, fy + offset, fill='#aaa99f', width=1, tags='import')
+            c.create_line(middle - 10, fy + offset, middle - 10 + length, fy + offset, fill='#808080', width=1, tags='import')
         c.create_text(middle, y0 + 109, text='拖入数据文件', font=('Microsoft YaHei UI', 15, 'bold'), fill=ink, tags='import')
         c.create_window(middle, y0 + 153, window=self.home_select)
         c.create_text(middle, y0 + 191, text='Excel  ·  文本  ·  JSON  ·  NumPy  ·  Parquet  ·  HDF5', font=('Segoe UI', 9), fill=muted, tags='import')
-        for tag, callback in [('import', self.import_dialog), ('example', self.load_demo), ('open', self.open_dialog)]:
-            c.tag_bind(tag, '<Button-1>', self.safe(lambda event, command=callback: command()))
-            c.tag_bind(tag, '<Enter>', lambda event: c.configure(cursor='hand2'))
-            c.tag_bind(tag, '<Leave>', lambda event: c.configure(cursor=''))
-        c.create_text(middle, y1 + 49, text='试用示例', font=('Microsoft YaHei UI', 10), fill='#5e5e58', tags='example')
-        c.create_text(middle, y1 + 91, text='打开项目', font=('Microsoft YaHei UI', 9), fill=muted, tags='open')
+        for dx, text, tag in [(-108, '特色图示例', 'profiles'), (0, '时序示例', 'example'), (108, '打开项目', 'open')]:
+            c.create_text(middle + dx, y1 + 45, text=text, font=('Microsoft YaHei UI', 10),
+                          fill='#222222', tags=tag)
         if self.datasets:
-            c.create_text(middle, y1 + 130, text='返回编辑', font=('Microsoft YaHei UI', 9), fill=muted, tags='resume')
-            c.tag_bind('resume', '<Button-1>', lambda event: self._show_editor())
-            c.tag_bind('resume', '<Enter>', lambda event: c.configure(cursor='hand2'))
-            c.tag_bind('resume', '<Leave>', lambda event: c.configure(cursor=''))
+            c.create_text(middle, y1 + 83, text='返回编辑', font=('Microsoft YaHei UI', 9), fill=muted, tags='resume')
+
+
+    def open_profile_demo(self):
+        self.open_from(RESOURCE / 'assets' / 'profile_demo' / 'project.json')
 
     def scroll_tab(self, title):
         shell = ttk.Frame(self.notebook)
@@ -255,9 +296,9 @@ class App(TkinterDnD.Tk):
 
     def group(self, parent, text):
         shell = ttk.Frame(parent)
-        shell.pack(fill='x', pady=(0, 15))
+        shell.pack(fill='x', pady=(0, 11))
         if text:
-            ttk.Label(shell, text=text, font=('Microsoft YaHei UI', 9, 'bold'), foreground='#666666').pack(anchor='w', pady=(0, 6))
+            ttk.Label(shell, text=text, font=('Microsoft YaHei UI', 9, 'bold'), foreground='#262626').pack(anchor='w', pady=(0, 6))
         box = ttk.Frame(shell)
         box.pack(fill='x')
         box.columnconfigure(1, weight=1)
@@ -298,7 +339,22 @@ class App(TkinterDnD.Tk):
         self.skip_var, _ = self.field(opts, 1, '跳过行数', '0')
         self.delim_var, _ = self.field(opts, 2, '分隔符', 'auto', ['auto', ',', 'tab', 'whitespace', ';', '|'])
         self.encoding_var, _ = self.field(opts, 3, '编码', 'auto', ['auto', 'utf-8', 'utf-8-sig', 'gb18030', 'gbk', 'latin1'])
-        box = self.group(parent, '')
+        gallery = self.group(parent, '图型')
+        self.chart_images = {name: tk.PhotoImage(file=str(RESOURCE/'assets'/'chart_previews'/(kind+'.png')))
+                             for name, kind in KINDS.items()}
+        self.small_images = {name: image.subsample(2) for name, image in self.chart_images.items()}
+        self.kind_var = tk.StringVar(value='折线')
+        self.library = None
+        self.selection_feedback_job = None
+        self.kind_button = ttk.Button(gallery, compound='left', textvariable=self.kind_var,
+                                      image=self.small_images['折线'], command=self.open_chart_library)
+        self.kind_button.grid(row=0, column=0, sticky='ew', padx=(0, 6))
+        gallery.columnconfigure(0, weight=1)
+        gallery.columnconfigure(1, weight=0)
+        ttk.Button(gallery, text='图型库', command=self.open_chart_library).grid(row=0, column=1)
+        self.kind_hint = ttk.Label(gallery, wraplength=305, foreground='#565656', justify='left')
+        self.kind_hint.grid(row=1, column=0, columnspan=2, sticky='w', pady=(6, 0))
+        box = self.group(parent, '数据映射')
         self.dataset_var, self.dataset_combo = self.field(box, 0, '文件', '', [''])
         self.dataset_combo.bind('<<ComboboxSelected>>', self.safe(lambda e: self.dataset_changed()))
         self.info_var = tk.StringVar(value='未导入')
@@ -306,24 +362,26 @@ class App(TkinterDnD.Tk):
         self.x_var, self.x_combo = self.field(box, 2, 'X', '', [''])
         self.x_combo.bind('<<ComboboxSelected>>',lambda e:self.update_y_choices())
         ttk.Label(box, text='Y · 多选').grid(row=3, column=0, sticky='nw', pady=4)
-        self.y_list = tk.Listbox(box, selectmode='extended', height=5, exportselection=False, relief='flat', highlightthickness=1, highlightbackground='#dedede', selectbackground='#e5e5e5', selectforeground='#111111', font=('Segoe UI', 9))
+        self.y_list = tk.Listbox(box, selectmode='extended', height=4, exportselection=False, relief='flat', highlightthickness=1, highlightbackground='#E4E4E4', selectbackground='#242424', selectforeground='white', activestyle='dotbox', highlightcolor='#222222', font=('Segoe UI', 9))
         self.y_list.grid(row=3, column=1, sticky='ew', pady=3)
-        self.kind_var, self.kind_combo = self.field(box, 4, '类型', '折线', list(KINDS))
-        self.kind_combo.bind('<<ComboboxSelected>>',lambda e:self.update_kind_fields())
+        self.x_fields = box.grid_slaves(row=2)
+        self.y_fields = box.grid_slaves(row=3)
+        self.x_caption = next(w for w in self.x_fields if isinstance(w, ttk.Label))
+        self.y_caption = next(w for w in self.y_fields if isinstance(w, ttk.Label))
         self.extra_columns=ttk.Frame(box);self.extra_columns.grid(row=5,column=0,columnspan=2,sticky='ew')
         self.extra_columns.columnconfigure(1,weight=1)
         self.xerr_var,self.xerr_combo=self.field(self.extra_columns,0,'X 误差','',[''])
         self.yerr_var,self.yerr_combo=self.field(self.extra_columns,1,'Y 误差','',[''])
         self.size_var,self.size_combo=self.field(self.extra_columns,2,'大小列','',[''])
         self.update_kind_fields()
-        ttk.Button(box, text='添加图层', command=self.safe(self.add_layers)).grid(row=6, column=0, columnspan=2, sticky='ew', pady=(7, 5))
+        ttk.Button(box, text='添加图层', style='Accent.TButton', command=self.safe(self.add_layers)).grid(row=6, column=0, columnspan=2, sticky='ew', pady=(7, 5))
         more = ttk.Frame(box)
         more.grid(row=7, column=0, columnspan=2, sticky='ew')
-        for index, (text, callback) in enumerate([('数据表', self.show_data), ('详情', self.show_details), ('导入设置', lambda: self.show_popup(self.import_options)),('用法',self.show_plot_guide)]):
+        for index, (text, callback) in enumerate([('数据表', self.show_data), ('详情', self.show_details), ('设置', lambda: self.show_popup(self.import_options)),('用法',self.show_plot_guide)]):
             more.columnconfigure(index, weight=1, uniform='actions')
             ttk.Button(more, text=text, width=5, command=self.safe(callback)).grid(row=0, column=index, sticky='ew', padx=(0, 3))
         layers = self.group(parent, '图层')
-        self.layer_list = tk.Listbox(layers, height=4, exportselection=False, relief='flat', highlightthickness=1, highlightbackground='#dedede', selectbackground='#e5e5e5', selectforeground='#111111', font=('Segoe UI', 9))
+        self.layer_list = tk.Listbox(layers, height=4, exportselection=False, relief='flat', highlightthickness=1, highlightbackground='#E4E4E4', selectbackground='#242424', selectforeground='white', activestyle='dotbox', highlightcolor='#222222', font=('Segoe UI', 9))
         self.layer_list.grid(row=0, column=0, columnspan=2, sticky='ew')
         self.layer_list.bind('<<ListboxSelect>>', self.safe(lambda e: self.layer_changed()))
         self.style_window = self.popup('图层样式', width=390, height=840)
@@ -371,7 +429,7 @@ class App(TkinterDnD.Tk):
         box = self.group(parent, '布局')
         self.rows_var, _ = self.field(box, 0, '行数', '1')
         self.cols_var, _ = self.field(box, 1, '列数', '1')
-        self.panel_list = tk.Listbox(box, height=4, exportselection=False, relief='flat', highlightthickness=1, highlightbackground='#dedede', selectbackground='#e5e5e5', selectforeground='#111111', font=('Segoe UI', 9))
+        self.panel_list = tk.Listbox(box, height=4, exportselection=False, relief='flat', highlightthickness=1, highlightbackground='#E4E4E4', selectbackground='#242424', selectforeground='white', activestyle='dotbox', highlightcolor='#222222', font=('Segoe UI', 9))
         self.panel_list.grid(row=2, column=0, columnspan=2, sticky='ew', pady=7)
         self.panel_list.bind('<<ListboxSelect>>', self.safe(lambda e: self.panel_changed()))
         buttons = ttk.Frame(box)
@@ -406,7 +464,10 @@ class App(TkinterDnD.Tk):
         self.dpi_var, _ = self.field(box, 3, 'DPI', '300')
         self.font_var, _ = self.field(box, 4, '字体', '自动', ['自动', 'DejaVu Sans', 'Arial', 'Times New Roman', 'Microsoft YaHei', 'SimHei'])
         self.fontsize_var, _ = self.field(box, 5, '字号 / pt', '10')
-        self.style_var, _ = self.field(box, 6, '风格', 'Science', list(STYLE_NAMES))
+        self.style_var, style_box = self.field(box, 6, '风格', 'Science', list(STYLE_NAMES))
+        style_box.bind('<<ComboboxSelected>>',lambda e:setattr(self,'style_picked',True))
+        self.scope_label=tk.StringVar(value='画布尺寸和 DPI 作用于整页')
+        ttk.Label(box,textvariable=self.scope_label,wraplength=280,foreground='#555555').grid(row=9,columnspan=2,sticky='w',pady=4)
         self.palette_var=tk.StringVar(value='随风格')
         ttk.Label(box,text='配色').grid(row=7,column=0,sticky='w')
         ttk.Button(box,textvariable=self.palette_var,command=self.safe(self.open_palette_picker)).grid(row=7,column=1,sticky='ew',pady=3)
@@ -426,15 +487,68 @@ class App(TkinterDnD.Tk):
             except ValueError:
                 pass
 
+    def open_chart_library(self):
+        if self.library is not None and self.library.winfo_exists():
+            self.library.lift()
+            return
+        self.library = ChartLibrary(self, self.chart_images, self.kind_var.get(), self.select_chart)
+
+    def select_chart(self, name):
+        self.kind_var.set(name)
+        self.update_kind_fields()
+        if self.selection_feedback_job is not None:
+            self.after_cancel(self.selection_feedback_job)
+        self.kind_button.focus_set()
+        self.kind_button.configure(style='Picked.TButton')
+        self.selection_feedback_job = self.after(90, self._settle_chart_selection)
+
+    def _settle_chart_selection(self):
+        self.kind_button.configure(style='Settling.TButton')
+        self.selection_feedback_job = self.after(100, self._finish_chart_selection)
+
+    def _finish_chart_selection(self):
+        self.kind_button.configure(style='TButton')
+        self.selection_feedback_job = None
+
     def update_kind_fields(self):
         kind=KINDS[self.kind_var.get()]
+        if self.dataset_ids:
+            self.update_y_choices()
+        self.kind_button.configure(image=self.small_images[self.kind_var.get()])
+        matrix = kind.startswith('matrix_') or kind == 'correlation'
+        if kind in SAMPLE_KINDS:
+            hint = '每列一组样本，可多选。'
+        elif matrix:
+            hint = '从当前文件读取矩阵。' if kind.startswith('matrix_') else '自动计算数值列之间的相关性。'
+        else:
+            hint = {
+                'paired':'两列为两次测量，按行配对。',
+                'strip':'选择组别和对应的观测值。',
+                'mean_ci':'每组至少两个观测，计算均值与 95% 区间。',
+                'stack_bar':'每行一个类别，多选组成列。',
+                'stack_percent':'多选组成列，每行折算为 100%。',
+                'stack_area':'按 X 排序，多选组成列。',
+                'errorbar':'选择 X、Y，并指定至少一列误差。',
+                'band':'选择 X、Y 和 Y 误差列。',
+                'bubble':'选择 X、Y 和气泡大小列。',
+                'forest':'选择效应值、研究名称与区间半宽。',
+            }.get(kind, '选择 X 和 Y 列，可多选 Y。')
+        self.kind_hint.configure(text=hint)
+        samples = kind in SAMPLE_KINDS
+        for field in self.x_fields:
+            field.grid_remove() if samples or matrix else field.grid()
+        for field in self.y_fields:
+            field.grid_remove() if matrix else field.grid()
+        group = kind in ('strip','mean_ci','stack_bar','stack_percent','bar','barh')
+        self.x_caption.configure(text='分组列' if group else ('配对列 A' if kind == 'paired' else 'X'))
+        self.y_caption.configure(text='样本列' if samples else ('配对列 B' if kind == 'paired' else 'Y · 多选'))
         visible={'errorbar':{0,1},'band':{1},'forest':{0},'bubble':{2},'bar':{1},'barh':{0}}.get(kind,set())
         if hasattr(self,'fit_var') and kind not in ('line','scatter'):self.fit_var.set('无拟合')
         for index,widget in enumerate(self.extra_columns.winfo_children()):
             if index//2 in visible:widget.grid()
             else:widget.grid_remove()
 
-    def show_plot_guide(self):
+    def plot_guide(self):
         kind=KINDS[self.kind_var.get()]
         guides={
             'line':'X与Y为数值列。多选Y可增加多条曲线；支持线性/二次拟合。',
@@ -451,12 +565,23 @@ class App(TkinterDnD.Tk):
             'ecdf':'仅使用Y样本列。排序后累计概率由1/n到1，不进行分箱或拟合。',
             'box':'每个Y图层是一组样本，显示中位数、四分位、1.5 IQR须线和离群点。',
             'violin':'每个Y图层是一组样本；采用Matplotlib核密度形状并显示中位数，至少两个不同值。',
+            'paired':'两列分别为同一对象的两次测量；同一行配对，缺失配对跳过。',
+            'strip':'选择分组列和观测值列。每个点代表一次观测，横向错开以显示重叠。',
+            'mean_ci':'选择分组列和观测值列。每组至少两个独立观测，显示均值和双侧 95% t 置信区间。',
+            'stack_bar':'每个类别一行，多选非负的组成列，按列顺序堆叠。',
+            'stack_percent':'每个类别一行，多选非负组成列，每行总量须大于零。每根柱归一化至 100%。',
+            'stack_area':'选择数值 X 和多个非负组成列；按 X 升序堆叠，每个 X 对应一行。',
+            'raincloud':'每个 Y 列是一组观测值。上方为半密度曲线，下方每个点是一条观测。短线为四分位区间，白点为中位数。',
+            'ridgeline':'每个 Y 列是一组观测值。所有组共用横轴，各组密度按自身峰高缩放，便于比较峰位与分布形态。',
             'forest':'X选择效应值，Y选择类别/研究名称，X误差列为非负半宽；无自动合并效应量。',
             'hexbin':'X/Y为二维数值样本。六边形颜色表示计数，分箱数控制网格密度。',
             'correlation':'自动读取当前数据集所有数值列，按每对列的共同有限行计算Pearson相关系数。常数列为缺失，不作显著性检验。',
             'matrix_heatmap':'数据区域直接视为等间距矩阵；行列范围0基且不含终止位置。',
             'matrix_contour':'等间距矩阵的填色等高线，不对散乱XYZ点自动插值。'}
-        messagebox.showinfo(self.kind_var.get(),guides[kind],parent=self)
+        return guides[kind]
+
+    def show_plot_guide(self):
+        messagebox.showinfo(self.kind_var.get(), self.plot_guide(), parent=self)
 
     def open_palette_picker(self):
         if self._palette_picker is not None and self._palette_picker.winfo_exists():
@@ -526,7 +651,7 @@ class App(TkinterDnD.Tk):
         all_types=' '.join('*'+ext for ext in sorted(SUPPORTED_EXTENSIONS))
         paths = filedialog.askopenfilenames(parent=self, initialdir=str(BASE), title='导入数据（可多选）', filetypes=[('支持的数据',all_types),('Excel / ODS','*.xlsx *.xlsm *.xls *.ods'),('文本 / LAMMPS','*.csv *.txt *.tsv *.dat *.asc *.xy *.xvg *.out *.log'),('结构化数据','*.json *.jsonl *.ndjson *.npy *.npz *.parquet *.feather *.h5 *.hdf5'),('所有文件','*.*')])
         if paths:
-            self.import_paths(paths)
+            getattr(self, 'preview_import', self.import_paths)(paths)
 
     def sync_datasets(self, selected=None):
         self.dataset_ids = list(self.datasets)
@@ -549,7 +674,7 @@ class App(TkinterDnD.Tk):
 
     def update_y_choices(self,selected=None):
         if selected is None:selected=[self.y_list.get(i) for i in self.y_list.curselection()]
-        ys=[str(c) for c in self.selected_dataset().frame.columns if str(c)!=self.x_var.get()]
+        ys=[str(c) for c in self.selected_dataset().frame.columns if str(c)!=self.x_var.get() or KINDS[self.kind_var.get()] in SAMPLE_KINDS]
         self.y_list.delete(0,'end')
         for name in ys:self.y_list.insert('end',name)
         indices=[ys.index(name) for name in selected if name in ys]
@@ -589,14 +714,15 @@ class App(TkinterDnD.Tk):
         try:
             for y in ys:
                 layer = new_layer(ds.id, self.x_var.get(), y)
-                layer.update(kind=kind, **layer_style(self.project,len(panel['layers'])))
+                layer.update(kind=kind, **layer_style({**self.project,**panel.get('appearance',{})},len(panel['layers'])))
                 if kind in ('matrix_heatmap','matrix_contour','correlation','hexbin'):
-                    layer['cmap']=self.project.get('default_cmap','viridis')
+                    layer['cmap']=panel.get('appearance',{}).get('default_cmap',self.project.get('default_cmap','viridis'))
                 layer.update(xerr=self.xerr_var.get(),yerr=self.yerr_var.get(),size=self.size_var.get())
                 panel['layers'].append(layer)
             self.refresh()
         except Exception:
             panel['layers'] = original
+            self.refresh()
             raise
         self.sync_layers(len(panel['layers']) - 1)
 
@@ -617,6 +743,7 @@ class App(TkinterDnD.Tk):
             return
         self.layer_index = selected[0]
         layer = self.project['panels'][self.panel_index]['layers'][self.layer_index]
+        self.kind_var.set(next(k for k, v in KINDS.items() if v == layer['kind']))
         if layer['dataset'] in self.dataset_ids:
             self.dataset_combo.current(self.dataset_ids.index(layer['dataset']))
             self.dataset_changed()
@@ -656,6 +783,7 @@ class App(TkinterDnD.Tk):
             self.refresh()
         except Exception:
             layers[self.layer_index] = previous
+            self.refresh()
             raise
         self.sync_layers(self.layer_index)
 
@@ -773,10 +901,13 @@ class App(TkinterDnD.Tk):
         # a larger renderer clipped by an older, smaller Tk backing image.
         self.figure._original_dpi = 100
         self.figure._set_dpi(100, forward=False)
+        # TkAgg.resize already schedules a draw; a synchronous second draw blocks input.
         self.canvas.resize(SimpleNamespace(width=width, height=height))
-        self.canvas.draw()
 
     def destroy(self):
+        feedback = getattr(self, 'selection_feedback_job', None)
+        if feedback is not None:
+            self.after_cancel(feedback)
         job = getattr(self, '_preview_fit_job', None)
         if job is not None:
             self.after_cancel(job)
@@ -889,11 +1020,15 @@ class App(TkinterDnD.Tk):
             report['palette_catalog']=len(palette['records'])
             library=next(item for item in palette['records'] if item['id']=='seaborn-colorblind')
             continuous=next(item for item in palette['records'] if item['id']=='crameri-batlow')
+            # This synthetic format fixture has a distinct label in every row.
+            # Use repeated groups for the confidence interval smoke case.
+            ds.frame['batch'] = [i // 5 for i in range(len(ds.frame))]
             report['plot_types']={}
             for kind in KINDS.values():
                 self.project=new_project();self.project.update(width_mm=140,height_mm=100,aspect_ratio='custom',dpi=100)
                 layer=new_layer(ds.id,'x','y');layer.update(kind=kind,xerr='err',yerr='err',size='size',bins=12)
-                if kind in ('bar','barh'):layer['x']='group'
+                if kind in ('bar','barh','stack_bar','stack_percent'):layer['x']='group'
+                if kind in ('strip','mean_ci'):layer['x']='batch'
                 if kind=='forest':layer.update(x='y',y='group')
                 if kind.startswith('matrix_'):layer['col_start']=1
                 self.project['panels'][0]['layers']=[layer]
@@ -902,7 +1037,8 @@ class App(TkinterDnD.Tk):
                                     kind in ('matrix_heatmap','matrix_contour','hexbin','correlation'))
                 output=self.export_to(directory/('type_'+kind))
                 report['plot_types'][kind]=str(output)
-            report['actions'].append('import_22_formats_export_19_types_gallery_palettes')
+                self.update()
+            report['actions'].append(f'import_{len(SUPPORTED_EXTENSIONS)}_formats_export_{len(KINDS)}_types_gallery_palettes')
         finally:
             self.project=previous;self.datasets=datasets;self.panel_index=0;self.layer_index=0
             self.sync_datasets();self.sync_global();self.sync_panels();self.refresh()
@@ -921,6 +1057,12 @@ class App(TkinterDnD.Tk):
             assert self.drop_files(SimpleNamespace(data=tk._join(drop_samples)))==COPY
             assert len(self.datasets)==2
             report['actions'].append('drop_two_unicode_space_paths')
+            self.open_profile_demo()
+            self.open_chart_library()
+            self.library.show('特色分布')
+            self.library.buttons['山脊图'].invoke()
+            assert self.kind_var.get() == '山脊图' and len(self.chart_images) == len(KINDS)
+            report['actions'].append('open_profile_demo_choose_ridgeline')
             self.load_demo()
             report['actions'].append('import_out_demo_2x2')
             self.color_var.set('#1d4ed8')
@@ -947,6 +1089,7 @@ class App(TkinterDnD.Tk):
                 assert self.project['style']==name
                 style_bundle=self.export_to(directory/('style_'+name))
                 report['styles'][name]=str(style_bundle)
+                self.update()
             self.style_var.set('Science')
             self.apply_global()
             report['actions'].append('export_all_five_science_styles')
@@ -958,6 +1101,7 @@ class App(TkinterDnD.Tk):
                 self.ratio_var.set(ratio)
                 self.apply_global()
                 ratio_bundle=self.export_to(directory/('ratio_'+ratio.replace(':','_')))
+                self.update()
                 with Image.open(ratio_bundle/'figure.png') as exported:
                     pixels=list(exported.size)
                 viewbox=[float(n) for n in ET.parse(ratio_bundle/'figure.svg').getroot().attrib['viewBox'].split()]
@@ -1023,3 +1167,4 @@ def main():
 
 if __name__ == '__main__':
     main()
+

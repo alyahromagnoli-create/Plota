@@ -1,5 +1,6 @@
 """Deterministic figure rendering; embedded verbatim in exported plot.py."""
 from __future__ import annotations
+from functools import lru_cache
 import math
 import string
 
@@ -12,6 +13,9 @@ from matplotlib.colors import LinearSegmentedColormap, to_rgba
 PLOT_NAMES={'折线':'line','散点':'scatter','阶梯图':'step','面积图':'area','柱状图':'bar','横向柱状图':'barh',
             '误差棒':'errorbar','误差带':'band','气泡图':'bubble','直方图':'hist','核密度':'kde','累计分布':'ecdf',
             '箱线图':'box','小提琴图':'violin','森林图':'forest','六边形密度':'hexbin','相关矩阵':'correlation',
+            '雨云图':'raincloud','山脊图':'ridgeline',
+            '配对点图':'paired','分组散点图':'strip','均值与置信区间':'mean_ci',
+            '堆叠柱状图':'stack_bar','百分比堆叠柱状图':'stack_percent','堆叠面积图':'stack_area',
             '矩阵热力图':'matrix_heatmap','矩阵等高线':'matrix_contour'}
 
 
@@ -245,6 +249,12 @@ def _curve(ax, layer, dataset, panel):
     if x not in f or y not in f:
         raise ValueError(f'数据列不存在：{x} / {y}')
     xv,yv = _values(f,x),_values(f,y)
+    if layer.get('raw'):
+        ax.plot(xv,yv,color='#b7bdc3',lw=.75,alpha=.8,label='_raw')
+    if layer.get('guide'):
+        valid=np.isfinite(xv)&np.isfinite(yv)
+        if valid.any():ax.axhline(float(np.mean(yv[valid])),ls='--',color='#646a70',lw=.9,label='_mean')
+    xv,yv,source_rows=_processed(xv,yv,layer)
     finite=np.isfinite(xv)&np.isfinite(yv)
     if not finite.any():
         raise ValueError('所选曲线没有有限数值点。')
@@ -266,7 +276,22 @@ def _curve(ax, layer, dataset, panel):
         ax.plot(xv,yv,linewidth=lw,linestyle=layer['linestyle'],marker=layer['marker'] or None,markersize=ms,**style)
     else:
         raise ValueError('未知曲线类型。')
+    dots=layer['kind']=='scatter'
+    artist=ax.collections[-1] if dots else ax.lines[-1]
+    artist._source=(layer['dataset'],source_rows[finite] if dots else source_rows)
+    artist._layer_no=next((i for i,l in enumerate(panel['layers']) if l is layer),None)
+    artist.set_picker(5)
+    n=int(layer.get('peaks',0))
+    if n:
+        ids=np.flatnonzero((yv[1:-1]>yv[:-2])&(yv[1:-1]>=yv[2:])&finite[1:-1])+1
+        for j in ids[np.argsort(-yv[ids])[:n]]:
+            ax.annotate(f'{xv[j]:.5g}, {yv[j]:.5g}',(xv[j],yv[j]),xytext=(0,7),textcoords='offset points',ha='center',fontsize=8)
     fit=layer.get('fit','none')
+    if fit in ('exp','power','gauss','logistic'):
+        xx,yy,r2=_nonlinear(xv[finite],yv[finite],fit)
+        if panel['ylog'] and np.min(yy)<=0:raise ValueError('拟合曲线超出对数轴。')
+        ax.plot(xx,yy,'--',color=layer['color'],lw=lw,label=f'{layer["label"]} fit: {fit} R²={r2:.4f}')
+        return x,y
     if fit != 'none':
         degree={'linear':1,'quadratic':2}.get(fit)
         if degree is None:
@@ -470,6 +495,155 @@ def _extra_plot(ax,layer,dataset,panel,fig,project,position=0,group_index=0,grou
     return layer['x'],layer['y']
 
 
+
+STACKS = ('stack_bar', 'stack_percent', 'stack_area')
+
+
+@lru_cache(maxsize=256)
+def _t_critical(df):
+    """Two-sided 95% Student t critical value via quadrature of the density."""
+    nodes, weights = np.polynomial.legendre.leggauss(32)
+    norm = math.exp(math.lgamma((df + 1) / 2) - math.lgamma(df / 2)) / math.sqrt(df * math.pi)
+    low, high = 0., 13.
+    for _ in range(42):
+        mid = (low + high) / 2
+        x = (nodes + 1) * mid / 2
+        density = norm * np.exp(-0.5 * (df + 1) * np.log1p(x * x / df))
+        if mid / 2 * np.dot(weights, density) < 0.475:
+            low = mid
+        else:
+            high = mid
+    return (low + high) / 2
+
+
+def _category_label(value):
+    # CSV reproduction loads numeric columns as floats, including integer groups.
+    if isinstance(value, (float, np.floating)) and np.isfinite(value) and value.is_integer():
+        return str(int(value))
+    return str(value)
+
+
+def _stack(ax, layers, frame, panel):
+    kind, xkey = layers[0]['kind'], layers[0]['x']
+    if panel['ylog'] or panel['xlog']:
+        raise ValueError('堆叠图使用线性坐标轴。')
+    if any((item['kind'], item['dataset'], item['x']) !=
+           (kind, layers[0]['dataset'], xkey) for item in layers):
+        raise ValueError('同一堆叠子图的图层需使用同一图型、文件和 X 列。')
+    values = np.asarray([_values(frame, item['y']) for item in layers])
+    if not values.size or not np.isfinite(values).all() or (values < 0).any():
+        raise ValueError('组成值须为有限非负数，请补齐缺失值。')
+    if kind == 'stack_area':
+        x = _values(frame, xkey)
+        if len(x) < 2 or not np.isfinite(x).all() or len(np.unique(x)) != len(x):
+            raise ValueError('堆叠面积图至少需要两个不同的数值 X，同一 X 只保留一行。')
+        order = np.argsort(x)
+        x, values = x[order], values[:, order]
+    else:
+        labels = [_category_label(v) for v in frame[xkey].to_numpy(dtype=object)]
+        if len(set(labels)) != len(labels):
+            raise ValueError('堆叠柱每个类别对应一行，请先汇总重复类别。')
+        x = np.arange(len(labels))
+        ax.set_xticks(x, labels, rotation=45 if len(labels) > 8 else 0)
+    if kind == 'stack_percent':
+        totals = values.sum(axis=0)
+        if (totals == 0).any():
+            raise ValueError('百分比堆叠柱的每行总量必须大于零。')
+        values = 100 * values / totals
+        ax.set_ylim(0, 100)
+    base = np.zeros(len(x))
+    for item, series in zip(layers, values):
+        style = dict(color=item['color'], alpha=item.get('alpha', .8), label=item['label'])
+        if kind == 'stack_area':
+            ax.fill_between(x, base, base + series, **style)
+        else:
+            ax.bar(x, series, bottom=base, width=item.get('width', .8), **style)
+        base += series
+    return xkey, 'Share (%)' if kind == 'stack_percent' else 'Value'
+
+
+def _comparison(ax, layer, frame, panel):
+    kind, xkey, ykey = layer['kind'], layer['x'], layer['y']
+    if panel['xlog']:
+        raise ValueError('分组坐标轴使用线性刻度。')
+    y = _values(frame, ykey)
+    color, label = layer['color'], layer['label']
+    alpha, size = float(layer.get('alpha', .8)), float(layer['markersize'])
+    if kind == 'paired':
+        x = _values(frame, xkey)
+        valid = np.isfinite(x) & np.isfinite(y)
+        pairs = np.vstack([x[valid], y[valid]])
+        if not valid.any() or (panel['ylog'] and (pairs <= 0).any()):
+            raise ValueError('请选择同一行配对的有效观测；对数 Y 须为正值。')
+        lines = ax.plot([xkey, ykey], pairs, marker='o', color=color,
+                        alpha=alpha, markersize=size, linewidth=layer['linewidth'])
+        lines[0].set_label(label)
+        return '', 'Value'
+    raw = frame[xkey].to_numpy(dtype=object)
+    groups = {}
+    for category, value in zip(raw, y):
+        if np.isfinite(value) and category is not None and str(category).strip() and category == category:
+            groups.setdefault(_category_label(category), []).append(value)
+    if not groups:
+        raise ValueError('没有有效的分组观测。')
+    rng = np.random.default_rng(814)
+    for index, (name, sample) in enumerate(groups.items()):
+        sample = np.asarray(sample)
+        if panel['ylog'] and (sample <= 0).any():
+            raise ValueError('对数 Y 轴要求样本为正值。')
+        ax.xaxis.update_units([name])
+        pos = float(np.asarray(ax.convert_xunits(name)).ravel()[0])
+        style = dict(color=color, alpha=alpha, label=label if index == 0 else None)
+        if kind == 'strip':
+            ax.scatter(pos + rng.uniform(-.18, .18, len(sample)), sample, s=size**2, **style)
+        else:
+            if len(sample) < 2:
+                raise ValueError('计算 95% 置信区间时，每组至少需要两个有效样本。')
+            mean = np.mean(sample)
+            margin = _t_critical(len(sample) - 1) * np.std(sample, ddof=1) / math.sqrt(len(sample))
+            if panel['ylog'] and mean <= margin:
+                raise ValueError('置信区间超出对数 Y 轴的正值范围。')
+            ax.errorbar(pos, mean, yerr=margin, fmt='o', capsize=4, markersize=size,
+                        linewidth=layer['linewidth'], **style)
+    return xkey, ykey
+
+
+def _sample_profile(ax, layer, dataset, panel, index, count):
+    """Draw one horizontal group on a shared measurement axis."""
+    if panel['xlog'] or panel['ylog']:
+        raise ValueError('雨云图和山脊图使用线性坐标轴。')
+    sample = _values(dataset.frame, layer['y'])
+    sample = sample[np.isfinite(sample)]
+    if len(sample) < 2 or np.ptp(sample) == 0:
+        raise ValueError('每组至少需要两个不同的有限观测值。')
+    bandwidth = 1.06 * np.std(sample, ddof=1) * len(sample) ** (-0.2)
+    grid = np.linspace(sample.min() - 2 * bandwidth, sample.max() + 2 * bandwidth, 320)
+    density = np.zeros_like(grid)
+    for start in range(0, len(sample), 2048):
+        offsets = (grid[:, None] - sample[start:start + 2048]) / bandwidth
+        density += np.exp(-0.5 * offsets ** 2).sum(axis=1)
+    rain = layer['kind'] == 'raincloud'
+    base = count - index
+    height = density / density.max() * (0.48 if rain else 1.25)
+    color = layer['color']
+    alpha = float(layer.get('alpha', 0.8))
+    z = 2 + 4 * index
+    ax.fill_between(grid, base, base + height, facecolor=color, alpha=alpha,
+                    edgecolor='none', zorder=z)
+    ax.plot(grid, base + height, color=color, linewidth=layer['linewidth'], zorder=z + 1)
+    ax.plot([grid[0], grid[-1]], [base, base], color=color, linewidth=0.65, zorder=z + 1)
+    if rain:
+        rng = np.random.default_rng(814)
+        jitter = rng.uniform(0.15, 0.38, len(sample))
+        ax.scatter(sample, base - jitter, s=float(layer['markersize']) ** 2 * 0.45,
+                   color=color, alpha=min(alpha, 0.65), edgecolors='none', zorder=z + 1)
+        q1, median, q3 = np.percentile(sample, [25, 50, 75])
+        ax.plot([q1, q3], [base - 0.07] * 2, linewidth=3.5, color=color,
+                solid_capstyle='round', zorder=z + 2)
+        ax.plot(median, base - 0.07, marker='o', markersize=4, color='white',
+                markeredgecolor=color, zorder=z + 3)
+    return 'Value', ''
+
 def render_project(project,datasets,figure=None):
     palette_colors(project)
     rows,cols=_validate_layout(project)
@@ -477,7 +651,7 @@ def render_project(project,datasets,figure=None):
     fs=float(project['fontsize']); dpi=int(project['dpi'])
     if not (30<=width<=1000 and 30<=height<=1000 and 4<=fs<=72 and 72<=dpi<=1200):
         raise ValueError('尺寸30–1000 mm，字号4–72 pt，分辨率72–1200 dpi。')
-    with rc_context(style_rc(project)):
+    with rc_context():
         fig=figure if figure is not None else Figure()
         fig.clear()
         fig.set_size_inches(width/25.4,height/25.4,forward=False)
@@ -485,51 +659,204 @@ def render_project(project,datasets,figure=None):
         fig.set_layout_engine('constrained')
         gs=fig.add_gridspec(rows,cols)
         first=None
-        for i,p in enumerate(project['panels']):
-            r,c,rs,cs=[int(p[k]) for k in ('row','col','rowspan','colspan')]
-            ax=fig.add_subplot(gs[r:r+rs,c:c+cs],sharex=first if p.get('sharex') else None,sharey=first if p.get('sharey') else None)
-            if first is None: first=ax
-            xname,yname='',''
-            distributions=[item for item in p['layers'] if item['kind'] in ('box','violin')]
-            for layer in p['layers']:
-                if layer['dataset'] not in datasets:
-                    raise ValueError('图层引用的数据源不存在，请重新选择。')
-                dataset=datasets[layer['dataset']]
-                if layer['kind'] in ('matrix_heatmap','matrix_contour'):
-                    xname,yname=_matrix(ax,layer,dataset,dict(p,_project=project),fig)
-                elif layer['kind'] in ('line','scatter'):
-                    xname,yname=_curve(ax,layer,dataset,p)
+        base_project=project
+        for i,p in enumerate(base_project['panels']):
+            # 每幅图在独立的绘图配置中创建，防止相邻子图继承线型、字体和刻度。
+            project={**base_project,**p.get('appearance',{})}
+            fs=float(project['fontsize'])
+            if not 4<=fs<=72:raise ValueError('子图字号必须为 4–72 pt。')
+            palette_colors(project)
+            with rc_context(style_rc(project)):
+                r,c,rs,cs=[int(p[k]) for k in ('row','col','rowspan','colspan')]
+                slot=gs[r:r+rs,c:c+cs]
+                upper=right=None
+                if p.get('gap'):
+                    if p['ylog'] or any(t['sharey'] for t in project['panels']) or any(l.get('right') or l['kind'] not in ('line','scatter') for l in p['layers']):
+                        raise ValueError('断轴仅支持独立线性 Y 轴上的折线和散点，请关闭共享 Y 和右轴。')
+                    split=slot.subgridspec(2,1,hspace=.04)
+                    slot=split[1]
+                    upper=fig.add_subplot(split[0])
+                    upper._panel=i
+                ax=fig.add_subplot(slot,sharex=first if p.get('sharex') else None,sharey=first if p.get('sharey') else None)
+                ax._panel=i
+                if upper is not None:upper.sharex(ax)
+                if first is None: first=ax
+                xname,yname='',''
+                distributions=[item for item in p['layers'] if item['kind'] in ('box','violin')]
+                profiles = [item for item in p['layers'] if item['kind'] in ('raincloud', 'ridgeline')]
+                if any(item['kind'] in STACKS for item in p['layers']) and len({item['kind'] for item in p['layers']}) != 1:
+                    raise ValueError('堆叠图请放在独立子图中。')
+                if profiles and len({item['kind'] for item in p['layers']}) > 1:
+                    raise ValueError('请将不同图型放在不同子图中，以保留各组的独立位置。')
+                stacked = any(item['kind'] in STACKS for item in p['layers'])
+                for layer_index, layer in enumerate(p['layers']):
+                    if layer['dataset'] not in datasets:
+                        raise ValueError('图层引用的数据源不存在，请重新选择。')
+                    dataset=datasets[layer['dataset']]
+                    if layer['kind'] in ('matrix_heatmap','matrix_contour'):
+                        xname,yname=_matrix(ax,layer,dataset,dict(p,_project=project),fig)
+                    elif stacked:
+                        if layer_index == 0:
+                            xname, yname = _stack(ax, p['layers'], dataset.frame, p)
+                    elif layer['kind'] in ('paired', 'strip', 'mean_ci'):
+                        xname, yname = _comparison(ax, layer, dataset.frame, p)
+                    elif profiles:
+                        xname,yname = _sample_profile(ax, layer, dataset, p, layer_index, len(profiles))
+                    elif layer['kind'] in ('line','scatter'):
+                        if layer.get('right'):
+                            if right is None:
+                                right=ax.twinx()
+                                right._panel=i
+                                right.set_ylabel(p.get('right_label') or layer['y'])
+                                if p.get('right_lim'):right.set_ylim(*p['right_lim'])
+                            xname,_=_curve(right,layer,dataset,dict(p,ylog=False))
+                        else:
+                            xname,yname=_curve(ax,layer,dataset,p)
+                            if upper is not None:_curve(upper,layer,dataset,p)
+                    else:
+                        group=[item for item in p['layers'] if item['kind']==layer['kind']]
+                        categories=None
+                        if layer['kind'] in ('bar','barh'):
+                            groups=[datasets[item['dataset']].frame[item['x']].to_numpy(dtype=object) for item in group]
+                            if any(not isinstance(v,(int,float,np.number)) for values in groups for v in values):
+                                categories={name:j for j,name in enumerate(dict.fromkeys(str(v) for values in groups for v in values))}
+                        position=next((j for j,item in enumerate(distributions) if item is layer),0)
+                        group_index=next(j for j,item in enumerate(group) if item is layer)
+                        xname,yname=_extra_plot(ax,layer,dataset,p,fig,project,position,group_index,len(group),categories)
+                if profiles:
+                    ax.set_yticks(range(len(profiles), 0, -1), [item['label'] or item['y'] for item in profiles])
+                if distributions:ax.set_xticks(range(1,len(distributions)+1),[item['label'] for item in distributions])
+                if p['letter']:
+                    ax.set_title(f'({string.ascii_lowercase[i]})  {p["title"]}',loc='left',fontweight='bold')
                 else:
-                    group=[item for item in p['layers'] if item['kind']==layer['kind']]
-                    categories=None
-                    if layer['kind'] in ('bar','barh'):
-                        groups=[datasets[item['dataset']].frame[item['x']].to_numpy(dtype=object) for item in group]
-                        if any(not isinstance(v,(int,float,np.number)) for values in groups for v in values):
-                            categories={name:j for j,name in enumerate(dict.fromkeys(str(v) for values in groups for v in values))}
-                    position=next((j for j,item in enumerate(distributions) if item is layer),0)
-                    group_index=next(j for j,item in enumerate(group) if item is layer)
-                    xname,yname=_extra_plot(ax,layer,dataset,p,fig,project,position,group_index,len(group),categories)
-            if distributions:ax.set_xticks(range(1,len(distributions)+1),[item['label'] for item in distributions])
-            if p['letter']:
-                ax.set_title(f'({string.ascii_lowercase[i]})  {p["title"]}',loc='left',fontweight='bold')
-            else:
-                ax.set_title(p['title'])
-            ax.set_xlabel(p['xlabel'] or xname)
-            ax.set_ylabel(p['ylabel'] or yname)
-            if p['xlog']: ax.set_xscale('log')
-            if p['ylog']: ax.set_yscale('log')
-            for name in ('x','y'):
-                limits=_bounds(p[name+'lim'],name.upper()+'轴范围')
-                if limits:
-                    if p[name+'log'] and limits[0]<=0:
-                        raise ValueError('对数轴范围须大于0。')
-                    getattr(ax,'set_'+name+'lim')(*limits)
-            if p['grid']:
-                ax.grid(True,alpha=.2)
-            else:
-                ax.grid(False)
-            if project.get('style', 'classic') == 'classic':
-                ax.tick_params(direction='in',top=True,right=True)
-            if p['legend'] and ax.get_legend_handles_labels()[0]:
-                ax.legend(frameon=False,fontsize=style_rc(project).get('legend.fontsize',max(5,fs-2)),loc='best')
+                    ax.set_title(p['title'])
+                ax.set_xlabel(p['xlabel'] or xname)
+                ax.set_ylabel(p['ylabel'] or yname)
+                if p['xlog']: ax.set_xscale('log')
+                if p['ylog']: ax.set_yscale('log')
+                for name in ('x','y'):
+                    limits=_bounds(p[name+'lim'],name.upper()+'轴范围')
+                    if limits:
+                        if p[name+'log'] and limits[0]<=0:
+                            raise ValueError('对数轴范围须大于0。')
+                        getattr(ax,'set_'+name+'lim')(*limits)
+                if p['grid']:
+                    ax.grid(True,alpha=.2)
+                else:
+                    ax.grid(False)
+                if project.get('style', 'classic') == 'classic':
+                    ax.tick_params(direction='in',top=True,right=True)
+                host=ax
+                if upper is not None:
+                    low,high=ax.get_ylim();a,b=p['gap']
+                    if not low<a<b<high:raise ValueError('省略区间必须位于当前 Y 范围之内。')
+                    upper.set_ylim(b,high);ax.set_ylim(low,a)
+                    upper.spines.bottom.set_visible(False);ax.spines.top.set_visible(False)
+                    upper.tick_params(bottom=False,labelbottom=False);ax.tick_params(top=False)
+                    upper.grid(p['grid'])
+                    for loc in ('left','center'):
+                        upper.set_title(ax.get_title(loc=loc),loc=loc);ax.set_title('',loc=loc)
+                    for part,h in [(upper,0),(ax,1)]:
+                        part.plot([0,1],[h,h],transform=part.transAxes,marker=[(-1,-.6),(1,.6)],ms=9,ls='none',color='k',clip_on=False)
+                    host=upper
+                if p.get('zoom') and (right is not None or upper is not None or any(l['kind'] not in ('line','scatter') for l in p['layers'])):
+                    raise ValueError('局部放大请使用普通单 Y 轴折线或散点。')
+                if p.get('marks') and upper is not None:raise ValueError('断轴与标注请分开使用。')
+                _decorate(ax,p)
+                handles,labels=ax.get_legend_handles_labels()
+                if right is not None:
+                    h,t=right.get_legend_handles_labels();handles+=h;labels+=t
+                    host=right
+                if p['legend'] and handles:
+                    host.legend(handles,labels,frameon=False,fontsize=style_rc(project).get('legend.fontsize',max(5,fs-2)),loc=tuple(p['legend_xy']) if p.get('legend_xy') else 'best')
         return fig
+
+# V9 所有绘制和拟合都随独立脚本导出，保持仅依赖 NumPy 和 Matplotlib。
+def _nonlinear(x,y,kind):
+    if len(np.unique(x)) < 5 or np.ptp(y)==0:
+        raise ValueError('非线性拟合至少需要 5 个不同 X 和变化的 Y。')
+    if kind=='power' and np.min(x)<=0:
+        raise ValueError('幂函数拟合要求 X 全为正。')
+    z=np.log(x) if kind=='power' else x
+    base,span=z.min(),np.ptp(z)
+    u=(z-base)/span
+    def basis(t,q):
+        if kind in ('power','exp'):
+            return np.exp(q[0]*(t-.5))
+        r=(t-q[0])/np.exp(q[1])
+        return np.exp(-.5*r*r) if kind=='gauss' else 1/(1+np.exp(np.clip(-r,-700,700)))
+    # 固定形状参数后解析消去线性系数，逐步缩小形状参数搜索区间。
+    def loss(q):
+        b=basis(u,q)
+        d=b-b.mean()
+        den=np.sum(d*d)
+        if den < 1e-25:return np.inf,0.,0.
+        a=np.sum(d*(y-y.mean()))/den
+        c=y.mean()-a*b.mean()
+        return np.mean((y-c-a*b)**2),a,c
+    if kind in ('power','exp'):
+        seeds=[[k] for k in [-20,-8,-4,-2,-1,-.25,.25,1,2,4,8,20]]
+        step=np.array([3.]);lo=[-80];hi=[80]
+    else:
+        seeds=[[i,j] for i in [*np.linspace(0,1,7),u[y.argmax()],u[y.argmin()]] for j in (-5,-3,-2,-1,0)]
+        step=np.array([.15,.6]);lo=[-1,-10];hi=[2,3]
+    q=np.array(min(seeds,key=lambda v:loss(v)[0]),dtype=float)
+    for _ in range(100):
+        moves=[q]+[np.clip(q+s*d,lo,hi) for d in np.diag(step) for s in (1,-1)]
+        best=min(moves,key=lambda v:loss(v)[0])
+        if np.array_equal(best,q):step*=.5
+        q=best
+        if max(step)<1e-7:break
+    err,a,c=loss(q)
+    if not np.isfinite(err) or err>=np.var(y)*.999999:
+        raise ValueError('拟合不稳定，请检查模型或数据范围。')
+    xx=np.linspace(x.min(),x.max(),500)
+    yy=c+a*basis(((np.log(xx) if kind=='power' else xx)-base)/span,q)
+    return xx,yy,1-err/np.var(y)
+
+def _processed(x,y,layer):
+    win=int(layer.get('smooth',1));stride=int(layer.get('stride',1))
+    if win<1 or win%2==0 or stride<1 or (win>1 and win>len(x)):
+        raise ValueError('平滑窗口需为不超过行数的正奇数，抽稀步长至少为 1。')
+    valid=np.isfinite(x)&np.isfinite(y)
+    if win>1:
+        # 各连续区段独立滑动均值，不跨越缺测点。
+        y=y.copy()
+        edges=np.flatnonzero(np.diff(np.r_[False,valid,False]))
+        for a,b in edges.reshape(-1,2):
+            s=np.r_[0,np.cumsum(y[a:b],dtype=float)]
+            i=np.arange(b-a)
+            l=np.maximum(i-win//2,0);r=np.minimum(i+win//2+1,b-a)
+            y[a:b]=(s[r]-s[l])/(r-l)
+    idx=np.arange(0,len(x),stride)
+    if stride>1:
+        idx=np.unique(np.r_[idx,len(x)-1,np.flatnonzero(~valid & np.r_[True,valid[:-1]])])
+    return x[idx],y[idx],idx
+
+def _decorate(ax,p):
+    for m in p.get('marks',[]):
+        k=m['kind'];v=m['v'];t=m.get('text','')
+        if k=='text':
+            ax.annotate(t,v,xytext=(12,15),textcoords='offset points',arrowprops=dict(arrowstyle='->',lw=.8))
+        elif k=='sig':
+            a,b,h=v
+            ax.plot([a,b],[h,h],color='.2',marker='|',clip_on=False)
+            ax.annotate(t,((a+b)/2,h),xytext=(0,3),textcoords='offset points',ha='center')
+        elif k in ('x','y'):
+            (ax.axvline if k=='x' else ax.axhline)(v[0],ls='--',lw=1,color='.35')
+        elif k in ('xs','ys'):
+            (ax.axvspan if k=='xs' else ax.axhspan)(*v,color='#748fa9',alpha=.19)
+    if p.get('zoom'):
+        x1,x2,y1,y2=p['zoom']
+        if not ax.lines and not ax.collections:raise ValueError('请先添加曲线或散点。')
+        sub=ax.inset_axes([.57,.55,.39,.39],zorder=6)
+        for line in ax.lines:
+            if hasattr(line,'_source') or line.get_label().find(' fit:')>=0:
+                sub.plot(*line.get_data(),color=line.get_color(),ls=line.get_linestyle(),marker=line.get_marker(),lw=line.get_linewidth(),ms=3)
+        for col in ax.collections:
+            if hasattr(col,'_source'):
+                sub.scatter(*col.get_offsets().T,s=8,color=col.get_facecolor())
+        sub.set(xscale=ax.get_xscale(),yscale=ax.get_yscale(),xlim=(x1,x2),ylim=(y1,y2))
+        sub.tick_params(labelsize=6)
+        ax.indicate_inset_zoom(sub,edgecolor='.3')
+

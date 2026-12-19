@@ -2,8 +2,9 @@
 from pathlib import Path
 from PyInstaller.utils.hooks import collect_data_files
 root=Path(SPECPATH).parent
-a=Analysis([str(root/'app.py')],pathex=[str(root)],binaries=[],
-    datas=[(str(root/'assets/demo_thermo.out'),'assets'),
+a=Analysis([str(root/'desktop.py')],pathex=[str(root)],binaries=[],
+    datas=[(str(root/'guide.html'),'.'),(str(root/'assets/chart_previews'),'assets/chart_previews'),
+           (str(root/'assets/profile_demo'),'assets/profile_demo'),(str(root/'assets/demo_thermo.out'),'assets'),
            (str(root/'assets/plota.ico'),'assets'),
            (str(root/'assets/scienceplots'),'assets/scienceplots'),
            (str(root/'assets/gallery'),'assets/gallery'),

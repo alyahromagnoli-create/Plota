@@ -205,17 +205,42 @@ class GuiWorkflowTest(unittest.TestCase):
                 ImageGrab.grab(bbox=(x, y, x + app.winfo_width(), y + app.winfo_height()), all_screens=True).save(Path(__file__).resolve().parents[1] / 'work' / 'home_startup.png')
             except Exception as exc:
                 failures.append(exc)
-        app.after(300, capture_home)
-        app.after(500, lambda: app.home.event_generate('<Button-1>', x=int(app.winfo_width() / 2), y=int(max(210, app.winfo_height() * .36) + 225 + 49)))
-        app.after(1800, record)
-        def late_map():
+        # Sequence UI events after Tk finishes the previous layout/draw. Machine
+        # load must not advance the assertions ahead of the real resize event.
+        def open_demo():
+            capture_home()
+            x, y = app.home.coords('example')
+            app.home.event_generate('<Motion>', x=int(x), y=int(y))
+            app.home.event_generate('<Button-1>', x=int(x), y=int(y))
+            app.after_idle(measure_demo)
+
+        def measure_demo():
+            app.update_idletasks()
+            self.assertTrue(app.canvas.get_tk_widget().winfo_ismapped())
+            record()
             app.canvas._device_pixel_ratio = 1.0
             app.canvas.get_tk_widget().event_generate('<Map>')
-        app.after(2100, late_map)
-        app.after(2600, record)
-        app.after(2800, lambda: app.geometry('1250x800'))
-        app.after(3600, record)
-        app.after(3800, app.destroy)
+            app.after_idle(measure_mapped)
+
+        def measure_mapped():
+            app.update_idletasks()
+            record()
+            app.geometry('1250x800')
+            app.after(250, measure_resized)
+
+        def measure_resized():
+            app.update_idletasks()
+            record()
+            app.destroy()
+
+        def on_home_map(event):
+            app.home.unbind('<Map>', on_map_id)
+            app.after_idle(open_demo)
+
+        on_map_id = app.home.bind('<Map>', on_home_map, add='+')
+        if app.home.winfo_ismapped():
+            on_home_map(None)
+        app.after(15000, app.destroy)
         app.mainloop()
         import json
         (Path(__file__).resolve().parents[1] / 'work' / 'normal_demo_startup_qa.json').write_text(json.dumps({'observations': records, 'description': 'widget, figure_bbox, Tk_photo: normal demo; late DPI Map; window resize'}, indent=2), encoding='utf-8')
@@ -226,3 +251,4 @@ class GuiWorkflowTest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
